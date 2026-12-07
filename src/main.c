@@ -1,3 +1,4 @@
+
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
@@ -6,10 +7,7 @@
 // Define o valor do registrador MOD do TPM para configurar o período do PWM
 #define TPM_MODULE 1000         // Define a frequência do PWM fpwm = (TPM_CLK / (TPM_MODULE * PS))
 
-// Define o LED usando Device Tree
-#define LED0_NODE DT_ALIAS(led0) // Azul
-#define LED1_NODE DT_ALIAS(led1) // Verde
-#define LED2_NODE DT_ALIAS(led2) // Vermelho
+#define STACK_SIZE 1024
 
 // Configurando um Buffer para os dados recebidos
 #define TAMANHO_PACOTE 6
@@ -19,41 +17,34 @@ static uint8_t indice_pacote = 0;
 // ID do aparelho
 #define ID 0x01
 
-#define STACK_SIZE 1024
-
 // Variáveis globais para transferir dados para a thread
-static bool piscar_vermelho;
-static bool piscar_verde;
-static bool piscar_azul;
+static uint8_t piscar_vermelho;
+static uint8_t piscar_verde;
+static uint8_t piscar_azul;
 static int delay_pisca;
 
-// Verifica se o LED está definido no Device Tree
-#if DT_NODE_HAS_STATUS(LED0_NODE, okay)
-static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(LED0_NODE, gpios);
-#else
-#error "Unsupported board: led0 devicetree alias is not defined"
-#endif
-
-#if DT_NODE_HAS_STATUS(LED1_NODE, okay)
-static const struct gpio_dt_spec led1 = GPIO_DT_SPEC_GET(LED1_NODE, gpios);
-#else
-#error "Unsupported board: led1 devicetree alias is not defined"
-#endif
-
-#if DT_NODE_HAS_STATUS(LED2_NODE, okay)
-static const struct gpio_dt_spec led2 = GPIO_DT_SPEC_GET(LED2_NODE, gpios);
-#else
-#error "Unsupported board: led2 devicetree alias is not defined"
-#endif
+// Intensidade atual dos LEDs
+static uint8_t nivel_vermelho;
+static uint8_t nivel_verde;
+static uint8_t nivel_azul;
 
 static const struct device *uart0_dev;
 
 K_SEM_DEFINE(piscarled, 0, 1);
 
-static void controlar_leds(bool vermelho, bool verde, bool azul) {
-    gpio_pin_set_dt(&led2, vermelho);
-    gpio_pin_set_dt(&led1, verde);
-    gpio_pin_set_dt(&led, azul);
+static void controlar_leds(uint8_t vermelho, uint8_t verde, uint8_t azul) {
+
+    uint16_t pwm_vermelho;
+    uint16_t pwm_verde;
+    uint16_t pwm_azul;
+
+    pwm_vermelho = ((uint32_t)vermelho * TPM_MODULE) / 255;
+    pwm_verde = ((uint32_t)verde * TPM_MODULE) / 255;
+    pwm_azul = ((uint32_t)azul * TPM_MODULE) / 255;
+
+    pwm_tpm_CnV(TPM2, 0, pwm_vermelho);
+    pwm_tpm_CnV(TPM2, 1, pwm_verde);
+    pwm_tpm_CnV(TPM0, 1, pwm_azul);
 }
 
 void piscaLed(void *p1, void *p2, void *p3) {
@@ -65,13 +56,13 @@ void piscaLed(void *p1, void *p2, void *p3) {
     while(1){
         k_sem_take(&piscarled, K_FOREVER);
 
-        controlar_leds(false, false, false);
+        controlar_leds(0, 0, 0);
         k_msleep(delay_pisca);
 
         controlar_leds(piscar_vermelho, piscar_verde, piscar_azul);
         k_msleep(delay_pisca);
 
-        controlar_leds(false, false, false);
+        controlar_leds(0, 0, 0);
         k_msleep(delay_pisca);
     }
 
@@ -92,47 +83,53 @@ static void executar_acao(uint8_t *dados)
     switch (dados[4]) {
 
     case 0x01: // LIGAR
-        gpio_pin_set_dt(&led2, dados[1] > 0); // Vermelho
-        gpio_pin_set_dt(&led,  dados[2] > 0); // Azul
-        gpio_pin_set_dt(&led1, dados[3] > 0); // Verde
+        nivel_vermelho = dados[1];
+        nivel_verde = dados[2];
+        nivel_azul = dados[3];
+
+        controlar_leds(nivel_vermelho, nivel_verde, nivel_azul);
         break;
 
     case 0x02: // Desligar
         if(dados[1] > 0){
-            gpio_pin_set_dt(&led2, 0);
+            nivel_vermelho = 0;
         }
         if(dados[2] > 0){
-            gpio_pin_set_dt(&led,  0);
+            nivel_verde = 0;
         }
         if(dados[3] > 0){
-            gpio_pin_set_dt(&led1, 0); 
+            nivel_azul = 0;
         }
+
+        controlar_leds(nivel_vermelho, nivel_verde, nivel_azul);
         break;
 
     case 0x03: // Toggle
         if(dados[1] > 0){
-            gpio_pin_toggle_dt(&led2);
+            nivel_vermelho = (nivel_vermelho > 0) ? 0 : 255;
         }
         if(dados[2] > 0){
-            gpio_pin_toggle_dt(&led);
-        }        
-        if(dados[3] > 0){
-            gpio_pin_toggle_dt(&led1);
+            nivel_verde = (nivel_verde > 0) ? 0 : 255;
         }
+        if(dados[3] > 0){
+            nivel_azul = (nivel_azul > 0) ? 0 : 255;
+        }
+
+        controlar_leds(nivel_vermelho, nivel_verde, nivel_azul);
         break;
 
     case 0x04: // Pisca 1s
-        piscar_vermelho = dados[1] > 0;
-        piscar_verde = dados[2] > 0;
-        piscar_azul = dados[3] > 0;
+        piscar_vermelho = dados[1];
+        piscar_verde = dados[2];
+        piscar_azul = dados[3];
         delay_pisca = 1000;
         k_sem_give(&piscarled);
         break;
 
     case 0x05: // Pisca 2s
-        piscar_vermelho = dados[1] > 0;
-        piscar_verde = dados[2] > 0;
-        piscar_azul = dados[3] > 0;
+        piscar_vermelho = dados[1];
+        piscar_verde = dados[2];
+        piscar_azul = dados[3];
         delay_pisca = 2000;
         k_sem_give(&piscarled);
         break;
@@ -146,6 +143,8 @@ static void executar_acao(uint8_t *dados)
 
 static void uart0_cb(const struct device *dev, void *user_data) {
     uint8_t c;
+
+    ARG_UNUSED(user_data);
 
     if (!uart_irq_update(dev)) {
         return;
@@ -164,16 +163,16 @@ static void uart0_cb(const struct device *dev, void *user_data) {
             uint8_t check = calcular_checksum(pacote);
 
             if (pacote[0] == ID && check == pacote[5]) {
-                printk("Pacote valido!\n"); 
+                printk("Pacote valido!\n");
                 executar_acao(pacote);
             } else {
                 printk("Pacote invalido!\n");
             }
 
         indice_pacote = 0;
-       
-        }       
-   
+
+        }
+
     }
 
 }
@@ -184,32 +183,38 @@ K_THREAD_DEFINE(a_tid, STACK_SIZE, piscaLed,
 
 void main(void) {
 
-    int ret;
-
-    // Verifica se o device está pronto
-    if (!gpio_is_ready_dt(&led) || !gpio_is_ready_dt(&led1) || !gpio_is_ready_dt(&led2)) {
-        printk("Error: LED device %s is not ready\n", led.port->name);
+    // Inicializa o módulo TPM2
+    if (!pwm_tpm_Init(TPM2, TPM_PLLFLL, TPM_MODULE, TPM_CLK, PS_128, EDGE_PWM)) {
+        printk("Erro ao inicializar TPM2!\n");
         return;
     }
 
-    // Configura o pino como saída
-    ret = gpio_pin_configure_dt(&led, GPIO_OUTPUT_INACTIVE);
-    if (ret < 0) {
-        printk("Error %d: failed to configure LED pin\n", ret);
+    // Inicializa o canal 0 do TPM2 para o LED vermelho (PTB18)
+    if (!pwm_tpm_Ch_Init(TPM2, 0, TPM_PWM_L, GPIOB, 18)) {
+        printk("Erro ao configurar PWM vermelho!\n");
         return;
     }
 
-    ret = gpio_pin_configure_dt(&led1, GPIO_OUTPUT_INACTIVE);
-    if (ret < 0) {
-        printk("Error %d: failed to configure LED pin\n", ret);
+    // Inicializa o canal 1 do TPM2 para o LED verde (PTB19)
+    if (!pwm_tpm_Ch_Init(TPM2, 1, TPM_PWM_L, GPIOB, 19)) {
+        printk("Erro ao configurar PWM verde!\n");
         return;
     }
 
-    ret = gpio_pin_configure_dt(&led2, GPIO_OUTPUT_INACTIVE);
-    if (ret < 0) {
-        printk("Error %d: failed to configure LED pin\n", ret);
+    // Inicializa o módulo TPM0
+    if (!pwm_tpm_Init(TPM0, TPM_PLLFLL, TPM_MODULE, TPM_CLK, PS_128, EDGE_PWM)) {
+        printk("Erro ao inicializar TPM0!\n");
         return;
     }
+
+    // Inicializa o canal 1 do TPM0 para o LED azul (PTD1)
+    if (!pwm_tpm_Ch_Init(TPM0, 1, TPM_PWM_L, GPIOD, 1)) {
+        printk("Erro ao configurar PWM azul!\n");
+        return;
+    }
+
+    // Inicializa os LEDs desligados
+    controlar_leds(0, 0, 0);
 
     /* Get uart0 */
     uart0_dev = DEVICE_DT_GET(DT_NODELABEL(uart0));
@@ -222,19 +227,6 @@ void main(void) {
     /* Configure uart0 callback */
     uart_irq_callback_user_data_set(uart0_dev, uart0_cb, NULL);
     uart_irq_rx_enable(uart0_dev);
-
-    // Inicializa o módulo TPM2 com:
-    // - base do TPMx
-    // - fonte de clock PLL/FLL (TPM_CLK)
-    // - valor do registrador MOD
-    // - tipo de clock (TPM_CLK)
-    // - prescaler de 1 a 128 (PS)
-    // - modo de operação EDGE_PWM
-    pwm_tpm_Init(TPM2, TPM_PLLFLL, TPM_MODULE, TPM_CLK, PS_128, EDGE_PWM);
-
-    // Inicializa o canal 0 do TPM2 para gerar sinal PWM na porta GPIOB_18
-    // - modo TPM_PWM_H (nível alto durante o pulso)
-    pwm_tpm_Ch_Init(TPM2, 0, TPM_PWM_H, GPIOB, 18);
 
     while (1) {
         k_sleep(K_FOREVER);
